@@ -3,7 +3,6 @@ package pe.edu.pucp.colegio.common.controller;
 import jakarta.validation.Valid;
 import java.util.List;
 import java.util.Set;
-import java.util.stream.Collectors;
 import org.springframework.core.io.Resource;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -26,7 +25,7 @@ import org.springframework.web.server.ResponseStatusException;
 import pe.edu.pucp.colegio.common.dto.CalificacionRequest;
 import pe.edu.pucp.colegio.common.dto.CalificacionResponse;
 import pe.edu.pucp.colegio.common.dto.CalificacionTareaRequest;
-import pe.edu.pucp.colegio.common.dto.CompetenciaClaseResponse;
+import pe.edu.pucp.colegio.common.dto.CargaMasivaCalificacionesResultado;
 import pe.edu.pucp.colegio.common.dto.EstadoEntregaRequest;
 import pe.edu.pucp.colegio.common.dto.HistorialCalificacionResponse;
 import pe.edu.pucp.colegio.common.dto.TareaRequest;
@@ -36,6 +35,7 @@ import pe.edu.pucp.colegio.common.model.Tarea;
 import pe.edu.pucp.colegio.common.service.EvidenciaStorageService;
 import pe.edu.pucp.colegio.common.service.MisClasesService;
 import pe.edu.pucp.colegio.common.service.SeguimientoAcademicoService;
+import pe.edu.pucp.colegio.common.validation.ArchivoCsv;
 
 /** Endpoints de seguimiento académico, evidencias y calificaciones. */
 @RestController
@@ -80,18 +80,9 @@ public class SeguimientoAcademicoController {
       @Valid @RequestBody EstadoEntregaRequest request,
       Authentication authentication) {
     if (!esAdministrador(authentication)) {
-      boolean tareaAsignada =
-          misClases.listar(authentication.getName()).stream()
-              .flatMap(clase -> service.listarTareas(clase.periodoId()).stream())
-              .anyMatch(
-                  tarea ->
-                      tarea.id().equals(tareaId)
-                          && competenciasDelDocente(authentication, tarea.periodoId())
-                              .contains(tarea.competenciaCodigo()));
-      if (!tareaAsignada) {
-        throw new ResponseStatusException(
-            HttpStatus.FORBIDDEN, "La tarea no pertenece a tus clases");
-      }
+      Tarea tarea = service.obtenerTarea(tareaId);
+      validarAccesoCompetenciaEnPeriodo(
+          tarea.getPeriodo().getId(), tarea.getCompetencia().getCodigo(), authentication);
     }
     return service.marcarEntrega(tareaId, matriculaId, request.cumplida());
   }
@@ -129,11 +120,7 @@ public class SeguimientoAcademicoController {
   }
 
   private Set<String> competenciasDelDocente(Authentication authentication, Integer periodoId) {
-    return misClases.listar(authentication.getName()).stream()
-        .filter(clase -> clase.periodoId().equals(periodoId))
-        .flatMap(clase -> clase.competencias().stream())
-        .map(CompetenciaClaseResponse::codigo)
-        .collect(Collectors.toSet());
+    return misClases.competenciasEnPeriodo(authentication.getName(), periodoId);
   }
 
   private static boolean esAdministrador(Authentication authentication) {
@@ -158,6 +145,34 @@ public class SeguimientoAcademicoController {
                 () -> new IllegalStateException("La cuenta autenticada no tiene un rol asignado"));
     return ResponseEntity.ok(
         service.registrarCalificacion(request, archivo, authentication.getName(), rol));
+  }
+
+  @PostMapping(
+      value = "/api/v1/calificaciones/carga-masiva",
+      consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+  public CargaMasivaCalificacionesResultado cargaMasivaCalificaciones(
+      @RequestParam Integer periodoId,
+      @RequestParam String competenciaCodigo,
+      @RequestParam Integer bimestre,
+      @RequestParam(value = "archivo", required = false) MultipartFile archivo,
+      Authentication authentication)
+      throws java.io.IOException {
+    validarAccesoCompetenciaEnPeriodo(periodoId, competenciaCodigo, authentication);
+    String rol =
+        authentication.getAuthorities().stream()
+            .map(GrantedAuthority::getAuthority)
+            .filter(autoridad -> autoridad.startsWith("ROLE_"))
+            .map(autoridad -> autoridad.substring("ROLE_".length()))
+            .findFirst()
+            .orElseThrow(
+                () -> new IllegalStateException("La cuenta autenticada no tiene un rol asignado"));
+    return service.cargaMasivaCalificaciones(
+        periodoId,
+        competenciaCodigo,
+        bimestre,
+        ArchivoCsv.leerContenido(archivo),
+        authentication.getName(),
+        rol);
   }
 
   @GetMapping("/api/v1/seguimiento/competencias/{codigo}")

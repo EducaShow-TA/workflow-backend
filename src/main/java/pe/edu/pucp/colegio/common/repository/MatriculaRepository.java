@@ -31,6 +31,16 @@ public interface MatriculaRepository extends JpaRepository<Matricula, Integer> {
         "periodo.grado",
         "periodo.seccion"
       })
+  Optional<Matricula> findByIdAndActiveTrue(Integer id);
+
+  @EntityGraph(
+      attributePaths = {
+        "estudiante",
+        "estudiante.persona",
+        "periodo",
+        "periodo.grado",
+        "periodo.seccion"
+      })
   @Query(
       "select m from Matricula m where m.estudiante.id = :estudianteId "
           + "and m.active = true and m.estado = :estado and m.periodo.active = true "
@@ -48,12 +58,17 @@ public interface MatriculaRepository extends JpaRepository<Matricula, Integer> {
 
   @org.springframework.data.jpa.repository.EntityGraph(
       attributePaths = {"estudiante", "estudiante.persona"})
+  @Query(
+      "select m from Matricula m where m.periodo.id = :periodoId and m.active = true "
+          + "and m.estudiante.active = true and m.estado in :estados")
   List<Matricula> findAllByPeriodoIdAndActiveTrueAndEstadoIn(
-      Integer periodoId, List<pe.edu.pucp.colegio.common.model.EstadoMatricula> estados);
+      @Param("periodoId") Integer periodoId,
+      @Param("estados") List<pe.edu.pucp.colegio.common.model.EstadoMatricula> estados);
 
   @Query(
       "select count(distinct m.estudiante.id) from Matricula m "
           + "where m.periodo.seccion.id = :seccionId and m.active = true "
+          + "and m.estudiante.active = true "
           + "and m.periodo.fechaInicio between :desde and :hasta "
           + "and m.estado in (pe.edu.pucp.colegio.common.model.EstadoMatricula.EN_REGISTRO, "
           + "pe.edu.pucp.colegio.common.model.EstadoMatricula.CONFIRMADA)")
@@ -71,6 +86,7 @@ public interface MatriculaRepository extends JpaRepository<Matricula, Integer> {
   @Query(
       "select count(distinct m.estudiante.id) from Matricula m "
           + "where m.periodo.seccion.id = :seccionId and m.active = true "
+          + "and m.estudiante.active = true "
           + "and m.periodo.fechaInicio between :desde and :hasta "
           + "and m.estado = pe.edu.pucp.colegio.common.model.EstadoMatricula.EN_REGISTRO")
   long countPendientesPorSeccionEntre(
@@ -83,7 +99,11 @@ public interface MatriculaRepository extends JpaRepository<Matricula, Integer> {
         seccionId, LocalDate.of(anhio, 1, 1), LocalDate.of(anhio, 12, 31));
   }
 
-  boolean existsByActiveTrueAndFechaMatriculaBetween(LocalDate desde, LocalDate hasta);
+  @Query(
+      "select case when count(m) > 0 then true else false end from Matricula m "
+          + "where m.active = true and m.periodo.fechaInicio between :desde and :hasta")
+  boolean existsByActiveTrueAndPeriodoFechaInicioBetween(
+      @Param("desde") LocalDate desde, @Param("hasta") LocalDate hasta);
 
   /**
    * Matrículas vigentes (no retiradas) del estudiante en otros periodos del mismo rango de años.
@@ -105,7 +125,7 @@ public interface MatriculaRepository extends JpaRepository<Matricula, Integer> {
   @org.springframework.data.jpa.repository.EntityGraph(
       attributePaths = {"estudiante", "estudiante.persona"})
   @Query(
-      "select m from Matricula m where m.active = true "
+      "select m from Matricula m where m.active = true and m.estudiante.active = true "
           + "and m.estado = pe.edu.pucp.colegio.common.model.EstadoMatricula.CONFIRMADA "
           + "and m.periodo.seccion.id = :seccionId "
           + "and m.periodo.fechaInicio <= :fecha and m.periodo.fechaFin >= :fecha")

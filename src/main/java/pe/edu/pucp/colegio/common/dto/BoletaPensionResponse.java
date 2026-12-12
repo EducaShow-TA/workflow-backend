@@ -6,7 +6,9 @@ import java.time.LocalDateTime;
 import java.time.YearMonth;
 import pe.edu.pucp.colegio.common.model.EstadoBoleta;
 import pe.edu.pucp.colegio.common.model.MecanismoGeneracion;
+import pe.edu.pucp.colegio.common.model.TipoCargoBoleta;
 
+/** El campo JSON {@code mora} es el recargo monetario, separado de {@code estadoPago}. */
 public record BoletaPensionResponse(
     Integer id,
     Integer compromisoId,
@@ -23,5 +25,6 @@ public record BoletaPensionResponse(
     BigDecimal montoTotal,
     LocalDate fechaVencimiento,
     EstadoBoleta estadoPago,
+    TipoCargoBoleta tipoCargo,
     MecanismoGeneracion mecanismoGeneracion,
     LocalDateTime fechaGeneracion) {}

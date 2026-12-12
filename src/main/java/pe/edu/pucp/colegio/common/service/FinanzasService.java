@@ -6,9 +6,12 @@ import java.time.Clock;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.YearMonth;
+import java.time.format.TextStyle;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -47,6 +50,7 @@ import pe.edu.pucp.colegio.common.model.EstadoBoleta;
 import pe.edu.pucp.colegio.common.model.EstadoMatricula;
 import pe.edu.pucp.colegio.common.model.Matricula;
 import pe.edu.pucp.colegio.common.model.MecanismoGeneracion;
+import pe.edu.pucp.colegio.common.model.TipoCargoBoleta;
 import pe.edu.pucp.colegio.common.model.VinculoFamiliar;
 import pe.edu.pucp.colegio.common.repository.BoletaPensionFiltros;
 import pe.edu.pucp.colegio.common.repository.BoletaPensionRepository;
@@ -100,8 +104,66 @@ public class FinanzasService {
 
   @Transactional
   public CompromisoPagoResponse crearCompromiso(
+      Matricula matricula,
+      CompromisoPagoRequest request,
+      BigDecimal montoMatricula,
+      BigDecimal montoPensionMensual) {
+    if (montoMatricula == null
+        || montoMatricula.signum() <= 0
+        || montoPensionMensual == null
+        || montoPensionMensual.signum() <= 0) {
+      throw new BusinessException(
+          "Las tarifas anuales de matrícula y pensión no están configuradas");
+    }
+    BigDecimal totalPensiones =
+        montoPensionMensual
+            .multiply(BigDecimal.valueOf(request.numeroCuotas()))
+            .setScale(2, RoundingMode.HALF_UP);
+    CompromisoPagoRequest terminosPensiones =
+        new CompromisoPagoRequest(
+            request.concepto(),
+            totalPensiones,
+            request.numeroCuotas(),
+            request.primerVencimiento(),
+            request.diaVencimiento());
+    CompromisoPagoResponse respuesta = crearCompromiso(matricula, terminosPensiones);
+    CompromisoPago compromiso =
+        compromisos
+            .findByMatriculaId(matricula.getId())
+            .orElseThrow(
+                () -> new IllegalStateException("No se guardó el compromiso de pensiones"));
+    generarBoletaMatricula(compromiso, montoMatricula, request.primerVencimiento());
+    return respuesta;
+  }
+
+  /** Las pensiones no pasan de diciembre del año escolar, aunque el alumno entre a mitad de año. */
+  private void validarCuotasDentroDelAnhio(Matricula matricula, CompromisoPagoRequest request) {
+    if (matricula.getPeriodo() == null || request.primerVencimiento() == null) {
+      return;
+    }
+    int anhioEscolar = matricula.getPeriodo().getFechaInicio().getYear();
+    YearMonth ultimaCuota =
+        YearMonth.from(request.primerVencimiento()).plusMonths(request.numeroCuotas() - 1L);
+    if (ultimaCuota.isAfter(YearMonth.of(anhioEscolar, 12))) {
+      long caben =
+          Math.max(
+              0,
+              YearMonth.from(request.primerVencimiento())
+                      .until(YearMonth.of(anhioEscolar, 12), ChronoUnit.MONTHS)
+                  + 1);
+      throw new BusinessException(
+          "Las pensiones de "
+              + anhioEscolar
+              + " terminan en diciembre: con ese primer vencimiento "
+              + (caben == 1 ? "cabe 1 cuota" : "caben " + caben + " cuotas"));
+    }
+  }
+
+  @Transactional
+  public CompromisoPagoResponse crearCompromiso(
       Matricula matricula, CompromisoPagoRequest request) {
     validarTerminos(request);
+    validarCuotasDentroDelAnhio(matricula, request);
     List<String> requisitos = validarRequisitosCompromiso(matricula);
     if (requisitos.contains(COMPROMISO_EXISTENTE)) {
       throw new ConflictException("La matrícula ya tiene un compromiso de pago");
@@ -133,12 +195,15 @@ public class FinanzasService {
       auditoriaFinanciera.registrarCompromiso(existente);
       LocalDate primerMes = YearMonth.from(existente.getPrimerVencimiento()).atDay(1);
       boolean yaTieneBoletaDelCompromiso =
-          boletas.existsByCompromisoIdAndMesCobroAndActiveTrue(existente.getId(), primerMes);
+          boletas.existsByCompromisoIdAndMesCobroAndTipoCargoAndActiveTrue(
+              existente.getId(), primerMes, TipoCargoBoleta.PENSION);
       boolean yaTieneBoletaDelEstudiante =
           boletas.existsByEstudianteConceptoMes(
               matricula.getEstudiante().getId(), existente.getConcepto(), primerMes);
       if (!yaTieneBoletaDelCompromiso && !yaTieneBoletaDelEstudiante) {
-        generarBoleta(existente, YearMonth.from(primerMes), MecanismoGeneracion.AUTOMATICO);
+        generarCronogramaCompleto(existente);
+      } else {
+        generarCronogramaCompleto(existente);
       }
       return respuesta(existente);
     }
@@ -154,8 +219,18 @@ public class FinanzasService {
     c.setDiaVencimiento(request.diaVencimiento());
     c = compromisos.save(c);
     auditoriaFinanciera.registrarCompromiso(c);
-    generarBoleta(c, YearMonth.from(c.getPrimerVencimiento()), MecanismoGeneracion.AUTOMATICO);
+    generarCronogramaCompleto(c);
     return respuesta(c);
+  }
+
+  private void generarCronogramaCompleto(CompromisoPago compromiso) {
+    for (int indice = 0; indice < compromiso.getNumeroCuotas(); indice++) {
+      YearMonth mes = compromiso.getMesInicio().plusMonths(indice);
+      if (!boletas.existsByCompromisoIdAndMesCobroAndTipoCargoAndActiveTrue(
+          compromiso.getId(), mes.atDay(1), TipoCargoBoleta.PENSION)) {
+        generarBoleta(compromiso, mes, MecanismoGeneracion.AUTOMATICO);
+      }
+    }
   }
 
   /** Precondiciones por estudiante para que una confirmación masiva pueda crear el compromiso. */
@@ -238,6 +313,7 @@ public class FinanzasService {
         || comprobantes.existsByBoletaIdAndActiveTrue(boletaId)) {
       throw new ConflictException("La boleta ya tiene un pago registrado");
     }
+    exigirPagoEnOrden(boleta);
     BigDecimal importe = boleta.calcularMontoTotal().setScale(2, RoundingMode.HALF_UP);
     if (request.monto().setScale(2, RoundingMode.HALF_UP).compareTo(importe) != 0) {
       throw new BusinessException(
@@ -442,7 +518,8 @@ public class FinanzasService {
   private BoletaPension generarBoleta(
       CompromisoPago c, YearMonth mes, MecanismoGeneracion mecanismo) {
     validarMesCompromiso(c, mes);
-    if (boletas.existsByCompromisoIdAndMesCobroAndActiveTrue(c.getId(), mes.atDay(1))) {
+    if (boletas.existsByCompromisoIdAndMesCobroAndTipoCargoAndActiveTrue(
+        c.getId(), mes.atDay(1), TipoCargoBoleta.PENSION)) {
       throw new ConflictException("Ya existe una boleta para el compromiso y mes indicados");
     }
     if (boletas.existsByEstudianteConceptoMes(
@@ -453,11 +530,12 @@ public class FinanzasService {
     int indice = Math.toIntExact(ChronoUnit.MONTHS.between(c.getMesInicio(), mes)) + 1;
     BoletaPension b = new BoletaPension();
     b.setCompromiso(c);
+    b.setTipoCargo(TipoCargoBoleta.PENSION);
     b.setMesCobro(mes);
     b.setMonto(c.getMontoCuota(indice));
     b.setFechaVencimiento(
         indice == 1 ? c.getPrimerVencimiento() : mes.atDay(c.getDiaVencimiento()));
-    b.setMora(BigDecimal.ZERO.setScale(2));
+    b.setRecargoMora(BigDecimal.ZERO.setScale(2));
     b.setEstadoPago(EstadoBoleta.PENDIENTE);
     b.setMecanismoGeneracion(mecanismo);
     b.setFechaGeneracion(LocalDateTime.now(clock));
@@ -467,6 +545,38 @@ public class FinanzasService {
         AccionAuditoria.GENERAR_BOLETA,
         "Boleta " + b.getId() + " generada " + mecanismo + " para " + mes);
     return b;
+  }
+
+  private BoletaPension generarBoletaMatricula(
+      CompromisoPago compromiso, BigDecimal monto, LocalDate vencimiento) {
+    YearMonth mes = YearMonth.from(vencimiento);
+    if (boletas.existsByCompromisoIdAndTipoCargoAndActiveTrue(
+        compromiso.getId(), TipoCargoBoleta.MATRICULA)) {
+      return boletas
+          .findAllByCompromisoIdAndActiveTrueOrderByMesCobroAsc(compromiso.getId())
+          .stream()
+          .filter(boleta -> boleta.getTipoCargo() == TipoCargoBoleta.MATRICULA)
+          .findFirst()
+          .orElseThrow(
+              () ->
+                  new IllegalStateException("Existe un cargo de matrícula sin poder consultarlo"));
+    }
+    BoletaPension boleta = new BoletaPension();
+    boleta.setCompromiso(compromiso);
+    boleta.setTipoCargo(TipoCargoBoleta.MATRICULA);
+    boleta.setMesCobro(mes);
+    boleta.setMonto(monto.setScale(2, RoundingMode.HALF_UP));
+    boleta.setFechaVencimiento(vencimiento);
+    boleta.setRecargoMora(BigDecimal.ZERO.setScale(2));
+    boleta.setEstadoPago(EstadoBoleta.PENDIENTE);
+    boleta.setMecanismoGeneracion(MecanismoGeneracion.AUTOMATICO);
+    boleta.setFechaGeneracion(LocalDateTime.now(clock));
+    boleta = boletas.save(boleta);
+    auditoriaFinanciera.registrarBoletaGenerada(boleta);
+    registrarAuditoria(
+        AccionAuditoria.GENERAR_BOLETA,
+        "Boleta de matrícula " + boleta.getId() + " generada para " + mes);
+    return boleta;
   }
 
   public void validarTerminos(CompromisoPagoRequest r) {
@@ -502,6 +612,36 @@ public class FinanzasService {
             () ->
                 new ResponseStatusException(
                     HttpStatus.NOT_FOUND, "No existe la boleta de pensión"));
+  }
+
+  /** La matrícula se paga primero y luego las pensiones, de la más antigua a la más reciente. */
+  public static final Comparator<BoletaPension> ORDEN_DE_PAGO =
+      Comparator.comparing(
+              (BoletaPension boleta) -> boleta.getTipoCargo() != TipoCargoBoleta.MATRICULA)
+          .thenComparing(BoletaPension::getMesCobro);
+
+  private void exigirPagoEnOrden(BoletaPension boleta) {
+    boletas
+        .findAllByCompromisoIdAndActiveTrueOrderByMesCobroAsc(boleta.getCompromiso().getId())
+        .stream()
+        .filter(otra -> otra.getEstadoPago() != EstadoBoleta.PAGADA)
+        .filter(otra -> ORDEN_DE_PAGO.compare(otra, boleta) < 0)
+        .min(ORDEN_DE_PAGO)
+        .ifPresent(
+            anterior -> {
+              throw new BusinessException("Primero se debe pagar " + nombrarCargo(anterior));
+            });
+  }
+
+  private static String nombrarCargo(BoletaPension boleta) {
+    YearMonth mes = boleta.getMesCobro();
+    if (boleta.getTipoCargo() == TipoCargoBoleta.MATRICULA) {
+      return "la matrícula " + mes.getYear();
+    }
+    return "la pensión de "
+        + mes.getMonth().getDisplayName(TextStyle.FULL, Locale.forLanguageTag("es-PE"))
+        + " "
+        + mes.getYear();
   }
 
   private BoletaPension buscarBoletaParaPago(Integer id) {
@@ -544,10 +684,11 @@ public class FinanzasService {
         p.getSeccion().getCodigo(),
         b.getMesCobro(),
         b.getMonto(),
-        b.getMora(),
+        b.getRecargoMora(),
         b.calcularMontoTotal(),
         b.getFechaVencimiento(),
         b.getEstadoPago(),
+        b.getTipoCargo(),
         b.getMecanismoGeneracion(),
         b.getFechaGeneracion());
   }

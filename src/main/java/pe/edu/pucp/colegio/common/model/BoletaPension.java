@@ -19,8 +19,8 @@ import java.time.YearMonth;
     name = "boletas_pension",
     uniqueConstraints =
         @UniqueConstraint(
-            name = "uk_boleta_compromiso_mes",
-            columnNames = {"compromiso_id", "mes_cobro"}))
+            name = "uk_boleta_compromiso_mes_tipo",
+            columnNames = {"compromiso_id", "mes_cobro", "tipo_cargo"}))
 public class BoletaPension extends EntidadBase {
   @ManyToOne(fetch = FetchType.LAZY, optional = false)
   @JoinColumn(name = "compromiso_id", nullable = false)
@@ -35,12 +35,17 @@ public class BoletaPension extends EntidadBase {
   @Column(name = "fecha_vencimiento", nullable = false)
   private LocalDate fechaVencimiento;
 
-  @Column(nullable = false, precision = 12, scale = 2)
-  private BigDecimal mora = BigDecimal.ZERO;
+  /** Recargo monetario por mora; es distinto del estado de pago EN_MORA. */
+  @Column(name = "mora", nullable = false, precision = 12, scale = 2)
+  private BigDecimal recargoMora = BigDecimal.ZERO;
 
   @Enumerated(EnumType.STRING)
   @Column(name = "estado_pago", nullable = false, length = 20)
   private EstadoBoleta estadoPago = EstadoBoleta.PENDIENTE;
+
+  @Enumerated(EnumType.STRING)
+  @Column(name = "tipo_cargo", nullable = false, length = 20)
+  private TipoCargoBoleta tipoCargo = TipoCargoBoleta.PENSION;
 
   @Enumerated(EnumType.STRING)
   @Column(name = "mecanismo_generacion", nullable = false, length = 20)
@@ -81,12 +86,24 @@ public class BoletaPension extends EntidadBase {
     fechaVencimiento = value;
   }
 
-  public BigDecimal getMora() {
-    return mora;
+  public BigDecimal getRecargoMora() {
+    return recargoMora;
   }
 
+  public void setRecargoMora(BigDecimal value) {
+    recargoMora = value;
+  }
+
+  /** Compatibilidad para usos existentes; el valor representa el recargo, no el estado de mora. */
+  @Deprecated
+  public BigDecimal getMora() {
+    return getRecargoMora();
+  }
+
+  /** Compatibilidad para usos existentes; el valor representa el recargo, no el estado de mora. */
+  @Deprecated
   public void setMora(BigDecimal value) {
-    mora = value;
+    setRecargoMora(value);
   }
 
   public EstadoBoleta getEstadoPago() {
@@ -95,6 +112,14 @@ public class BoletaPension extends EntidadBase {
 
   public void setEstadoPago(EstadoBoleta value) {
     estadoPago = value;
+  }
+
+  public TipoCargoBoleta getTipoCargo() {
+    return tipoCargo;
+  }
+
+  public void setTipoCargo(TipoCargoBoleta value) {
+    tipoCargo = value;
   }
 
   public MecanismoGeneracion getMecanismoGeneracion() {
@@ -126,6 +151,6 @@ public class BoletaPension extends EntidadBase {
   }
 
   public BigDecimal calcularMontoTotal() {
-    return monto.add(mora);
+    return monto.add(recargoMora);
   }
 }
